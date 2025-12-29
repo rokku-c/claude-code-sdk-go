@@ -71,7 +71,7 @@ func (c *Client) Connect(ctx context.Context) error {
 	}
 
 	// Initialize control protocol
-	initResult, err := c.query.Initialize()
+	initResult, err := c.query.Initialize(c.options)
 	if err != nil {
 		return err
 	}
@@ -162,6 +162,17 @@ func (c *Client) SupportedModels() ([]Model, error) {
 // SupportedCommands returns the list of supported commands.
 func (c *Client) SupportedCommands() ([]Command, error) {
 	return c.query.SupportedCommands()
+}
+
+// RewindFiles rewinds tracked files to their state at a specific user message.
+// Requires EnableFileCheckpointing to be true.
+func (c *Client) RewindFiles(userMessageID string) error {
+	return c.query.RewindFiles(userMessageID)
+}
+
+// GetServerInfo returns the initialization result including available commands and output styles.
+func (c *Client) GetServerInfo() map[string]interface{} {
+	return c.query.GetInitializationResult()
 }
 
 // Disconnect disconnects from Claude Code CLI.

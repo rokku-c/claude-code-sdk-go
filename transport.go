@@ -125,6 +125,135 @@ func (t *Transport) Connect(ctx context.Context) error {
 		}
 	}
 
+	// New options from Python SDK
+
+	if t.options.MaxBudgetUSD != nil {
+		args = append(args, "--max-budget-usd", fmt.Sprintf("%f", *t.options.MaxBudgetUSD))
+	}
+
+	if t.options.FallbackModel != "" {
+		args = append(args, "--fallback-model", t.options.FallbackModel)
+	}
+
+	for _, beta := range t.options.Betas {
+		args = append(args, "--beta", beta)
+	}
+
+	if t.options.Settings != "" {
+		args = append(args, "--settings", t.options.Settings)
+	}
+
+	for _, dir := range t.options.AddDirs {
+		args = append(args, "--add-dir", dir)
+	}
+
+	if t.options.EnableFileCheckpointing {
+		args = append(args, "--enable-file-checkpointing")
+	}
+
+	if t.options.MaxThinkingTokens != nil {
+		args = append(args, "--max-thinking-tokens", fmt.Sprintf("%d", *t.options.MaxThinkingTokens))
+	}
+
+	if t.options.OutputFormat != nil {
+		outputFormat, err := json.Marshal(t.options.OutputFormat)
+		if err == nil {
+			args = append(args, "--output-format", string(outputFormat))
+		}
+	}
+
+	// Handle agents
+	if len(t.options.Agents) > 0 {
+		for name, agent := range t.options.Agents {
+			agentConfig, err := json.Marshal(map[string]interface{}{
+				"description": agent.Description,
+				"prompt":      agent.Prompt,
+				"tools":       agent.Tools,
+				"model":       agent.Model,
+			})
+			if err == nil {
+				args = append(args, "--agent", name+":"+string(agentConfig))
+			}
+		}
+	}
+
+	// Handle setting sources
+	for _, source := range t.options.SettingSources {
+		args = append(args, "--setting-source", string(source))
+	}
+
+	// Handle plugins
+	for _, plugin := range t.options.Plugins {
+		pluginConfig, err := json.Marshal(map[string]interface{}{
+			"type": plugin.Type,
+			"path": plugin.Path,
+		})
+		if err == nil {
+			args = append(args, "--plugin", string(pluginConfig))
+		}
+	}
+
+	// Handle sandbox settings
+	if t.options.Sandbox != nil {
+		if t.options.Sandbox.Enabled {
+			args = append(args, "--sandbox-enabled")
+
+			if t.options.Sandbox.AutoAllowBashIfSandboxed {
+				args = append(args, "--sandbox-auto-allow-bash")
+			}
+
+			if len(t.options.Sandbox.ExcludedCommands) > 0 {
+				args = append(args, "--sandbox-excluded-commands", joinStrings(t.options.Sandbox.ExcludedCommands, ","))
+			}
+
+			if t.options.Sandbox.AllowUnsandboxedCommands {
+				args = append(args, "--sandbox-allow-unsandboxed")
+			}
+
+			if t.options.Sandbox.EnableWeakerNestedSandbox {
+				args = append(args, "--sandbox-enable-weaker-nested")
+			}
+
+			// Network settings
+			if t.options.Sandbox.Network != nil {
+				if len(t.options.Sandbox.Network.AllowUnixSockets) > 0 {
+					args = append(args, "--sandbox-network-allow-unix-sockets", joinStrings(t.options.Sandbox.Network.AllowUnixSockets, ","))
+				}
+				if t.options.Sandbox.Network.AllowAllUnixSockets {
+					args = append(args, "--sandbox-network-allow-all-unix-sockets")
+				}
+				if t.options.Sandbox.Network.AllowLocalBinding {
+					args = append(args, "--sandbox-network-allow-local-binding")
+				}
+				if t.options.Sandbox.Network.HTTPProxyPort != nil {
+					args = append(args, "--sandbox-network-http-proxy", fmt.Sprintf("%d", *t.options.Sandbox.Network.HTTPProxyPort))
+				}
+				if t.options.Sandbox.Network.SOCKSProxyPort != nil {
+					args = append(args, "--sandbox-network-socks-proxy", fmt.Sprintf("%d", *t.options.Sandbox.Network.SOCKSProxyPort))
+				}
+			}
+
+			// Ignore violations
+			if t.options.Sandbox.IgnoreViolations != nil {
+				if len(t.options.Sandbox.IgnoreViolations.File) > 0 {
+					args = append(args, "--sandbox-ignore-file-violations", joinStrings(t.options.Sandbox.IgnoreViolations.File, ","))
+				}
+				if len(t.options.Sandbox.IgnoreViolations.Network) > 0 {
+					args = append(args, "--sandbox-ignore-network-violations", joinStrings(t.options.Sandbox.IgnoreViolations.Network, ","))
+				}
+			}
+		}
+	}
+
+	// Handle extra args (arbitrary CLI flags)
+	for flag, value := range t.options.ExtraArgs {
+		if value == "" {
+			args = append(args, "--"+flag)
+		} else {
+			args = append(args, "--"+flag, value)
+		}
+	}
+
 	// Create command
 	t.ctx, t.cancel = context.WithCancel(ctx)
 	t.cmd = exec.CommandContext(t.ctx, cliPath, args...)

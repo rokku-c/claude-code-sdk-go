@@ -15,6 +15,7 @@ type Query struct {
 	isStreamingMode   bool
 	initializeTimeout time.Duration
 	controlMsgChan    chan map[string]interface{} // Channel for control messages from Client
+	options           *Options                    // Options reference for hooks config
 
 	// Control protocol state
 	pendingControlResponses map[string]chan map[string]interface{}
@@ -30,12 +31,7 @@ type Query struct {
 	// Callbacks
 	canUseTool    CanUseToolCallback
 	hookCallbacks map[string]HookCallback
-	// nextCallbackID is used for generating hook callback IDs (not yet implemented)
-	// nextCallbackID int
 }
-
-// HookCallback is the callback function for hook requests.
-type HookCallback func(input interface{}, toolUseID string, context map[string]interface{}) (map[string]interface{}, error)
 
 // NewQuery creates a new Query instance.
 func NewQuery(
@@ -57,6 +53,11 @@ func NewQuery(
 	}
 }
 
+// SetOptions sets the options reference for hooks configuration.
+func (q *Query) SetOptions(options *Options) {
+	q.options = options
+}
+
 // Start starts reading messages from controlMsgChan.
 func (q *Query) Start() error {
 	if q.controlMsgChan == nil {
@@ -68,14 +69,15 @@ func (q *Query) Start() error {
 }
 
 // Initialize initializes the control protocol if in streaming mode.
-func (q *Query) Initialize() (map[string]interface{}, error) {
+func (q *Query) Initialize(options *Options) (map[string]interface{}, error) {
 	if !q.isStreamingMode {
 		return nil, nil
 	}
 
+	q.options = options
+
 	// Build hooks configuration for initialization
-	hooksConfig := make(map[string]interface{})
-	// TODO: Implement hooks configuration
+	hooksConfig := q.buildHooksConfig(options)
 
 	request := map[string]interface{}{
 		"subtype": "initialize",
@@ -92,6 +94,43 @@ func (q *Query) Initialize() (map[string]interface{}, error) {
 	q.initializationResult = response
 	q.mu.Unlock()
 	return response, nil
+}
+
+// buildHooksConfig builds the hooks configuration for initialization.
+func (q *Query) buildHooksConfig(options *Options) map[string]interface{} {
+	if options.HooksConfig == nil {
+		return nil
+	}
+
+	config := make(map[string]interface{})
+	nextCallbackID := 0
+
+	for event, matchers := range options.HooksConfig {
+		var matcherConfigs []map[string]interface{}
+		for _, matcher := range matchers {
+			ids := []string{}
+			for _, hook := range matcher.Hooks {
+				id := fmt.Sprintf("hook_%d", nextCallbackID)
+				nextCallbackID++
+				q.hookCallbacks[id] = hook
+				ids = append(ids, id)
+			}
+
+			mc := map[string]interface{}{
+				"hookCallbackIds": ids,
+			}
+			if matcher.Matcher != "" {
+				mc["matcher"] = matcher.Matcher
+			}
+			if matcher.Timeout > 0 {
+				mc["timeout"] = matcher.Timeout.Seconds()
+			}
+			matcherConfigs = append(matcherConfigs, mc)
+		}
+		config[string(event)] = matcherConfigs
+	}
+
+	return config
 }
 
 // SetInitializationResult sets the initialization result (called by Client after Connect).
@@ -130,6 +169,16 @@ func (q *Query) SetPermissionMode(mode string) error {
 	_, err := q.sendControlRequest(map[string]interface{}{
 		"subtype": "set_permission_mode",
 		"mode":    mode,
+	}, 60*time.Second)
+	return err
+}
+
+// RewindFiles rewinds tracked files to their state at a specific user message.
+// Requires EnableFileCheckpointing to be true.
+func (q *Query) RewindFiles(userMessageID string) error {
+	_, err := q.sendControlRequest(map[string]interface{}{
+		"subtype":         "rewind_files",
+		"user_message_id": userMessageID,
 	}, 60*time.Second)
 	return err
 }
@@ -436,13 +485,18 @@ func (q *Query) handleHookCallback(request map[string]interface{}) (map[string]i
 		return nil, fmt.Errorf("no hook callback found for ID: %s", callbackID)
 	}
 
-	input := request["input"]
+	inputData, _ := request["input"].(map[string]interface{})
 	toolUseID, _ := request["tool_use_id"].(string)
-	ctx := map[string]interface{}{
-		"signal": nil, // TODO: Add abort signal support
+
+	// Parse input into appropriate HookInput type
+	input, err := parseHookInput(inputData)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse hook input: %w", err)
 	}
 
-	output, err := callback(input, toolUseID, ctx)
+	// Call the hook with proper context
+	ctx := context.Background()
+	output, err := callback(ctx, input, toolUseID)
 	if err != nil {
 		return nil, err
 	}
@@ -450,7 +504,7 @@ func (q *Query) handleHookCallback(request map[string]interface{}) (map[string]i
 	// Convert hook output for CLI (handle async_, continue_ fields)
 	result := make(map[string]interface{})
 	for k, v := range output {
-		// Convert async_ to async, continue_ to continue
+		// Convert async_ to async, continue_ to continue (for Python compatibility)
 		if k == "async_" {
 			result["async"] = v
 		} else if k == "continue_" {

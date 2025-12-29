@@ -4,15 +4,20 @@ A Go SDK for Claude Code that enables programmatic interaction with Claude Code 
 
 ## Overview
 
-This SDK provides a Go client for communicating with Claude Code CLI over subprocess. It supports the full Claude message protocol, control commands, and tool permission handling.
+This SDK provides a Go client for communicating with Claude Code CLI over subprocess. It supports the full Claude message protocol, control commands, tool permission handling, and hooks.
 
 **Features:**
-- Full message protocol support (assistant, result, system, stream events)
-- Control protocol (Initialize, Interrupt, SetModel, SetPermissionMode)
+- Full message protocol support (assistant, result, system, stream events, user messages)
+- Control protocol (Initialize, Interrupt, SetModel, SetPermissionMode, RewindFiles)
 - Tool permission callbacks with allow/deny behavior
 - Real-time message streaming via channels
 - MCP server configuration
 - Session management (continue, resume, fork)
+- **Hooks system** for intercepting tool usage, user prompts, and other events
+- **File checkpointing and rewind** capabilities
+- **Custom agents** support
+- **Sandbox settings** for bash isolation
+- Extended options (budget, betas, plugins, etc.)
 
 ## Installation
 
@@ -26,6 +31,10 @@ go get github.com/claude-code-sdk-go
 
 ## Quick Start
 
+### Simple Query
+
+For simple one-shot queries, use `QuerySimple`:
+
 ```go
 package main
 
@@ -34,149 +43,171 @@ import (
     "fmt"
     "log"
 
-    "github.com/claude-code-sdk-go/claude"
+    "github.com/claude-code-sdk-go"
 )
 
 func main() {
-    // Create client with options
-    client := claude.NewClient(&claude.Options{
-        Cwd:    "/path/to/project",
-        Model:  "claude-sonnet-4-20250514",
-    })
-
-    // Connect to Claude Code CLI
     ctx := context.Background()
-    if err := client.Connect(ctx); err != nil {
-        log.Fatal(err)
-    }
-    defer client.Disconnect()
 
-    // Send a message
-    if err := client.SendMessage(map[string]interface{}{
-        "type": "user",
-        "content": []map[string]interface{}{
-            {"type": "text", "text": "List all Go files in this directory"},
-        },
-    }); err != nil {
+    messages, err := claude.QuerySimple(ctx, "What is 2+2?", nil)
+    if err != nil {
         log.Fatal(err)
     }
 
-    // Receive responses
-    for msg := range client.ReceiveMessages() {
-        switch m := msg.(type) {
-        case *claude.AssistantMessage:
+    for _, msg := range messages {
+        if m, ok := msg.(*claude.AssistantMessage); ok {
             for _, block := range m.Content {
                 if tb, ok := block.(*claude.TextBlock); ok {
                     fmt.Print(tb.Text)
                 }
             }
-        case *claude.ResultMessage:
-            fmt.Printf("\n[Done: %s, %d turns]\n", m.Subtype, m.NumTurns)
-            return
         }
     }
 }
 ```
 
-## Usage
+### Interactive Client
 
-### Client Options
+For interactive conversations with full control:
+
+```go
+client := claude.NewClient(&claude.Options{
+    Cwd:   "/path/to/project",
+    Model: "claude-sonnet-4-20250514",
+})
+
+ctx := context.Background()
+if err := client.Connect(ctx); err != nil {
+    log.Fatal(err)
+}
+defer client.Disconnect()
+
+// Send a message
+client.SendMessage(map[string]interface{}{
+    "type": "user",
+    "content": []map[string]interface{}{
+        {"type": "text", "text": "List all Go files"},
+    },
+})
+
+// Receive responses
+for msg := range client.ReceiveMessages() {
+    switch m := msg.(type) {
+    case *claude.AssistantMessage:
+        // Handle assistant response
+    case *claude.ResultMessage:
+        // Conversation complete
+        return
+    }
+}
+```
+
+## Hooks
+
+Hooks allow you to intercept and modify behavior at specific points in the agent loop:
 
 ```go
 options := &claude.Options{
-    // Path to Claude CLI (auto-detected if empty)
-    CLIPath: "",
+    HooksConfig: claude.HooksConfig{
+        claude.HookEventPreToolUse: {
+            {
+                Matcher: "Bash",
+                Hooks: []claude.HookCallback{
+                    func(ctx context.Context, input claude.HookInput, toolUseID string) (map[string]interface{}, error) {
+                        preToolUse := input.(*claude.PreToolUseHookInput)
+                        command := preToolUse.ToolInput["command"].(string)
 
-    // Working directory for Claude Code
-    Cwd: "/path/to/project",
-
-    // Model to use
-    Model: "claude-sonnet-4-20250514",
-
-    // Custom system prompt
-    SystemPrompt: "You are a helpful coding assistant.",
-
-    // Maximum conversation turns
-    MaxTurns: ptr(10),
-
-    // Extra environment variables
-    Env: []string{"MY_VAR=value"},
-
-    // Continue existing conversation
-    ContinueConversation: true,
-
-    // Resume from session ID
-    Resume: "session-id",
-
-    // Fork from existing session
-    ForkSession: false,
-
-    // Allow only specific tools
-    AllowedTools: []string{"Read", "Write"},
-
-    // Disallow specific tools
-    DisallowedTools: []string{"Bash"},
-
-    // Permission mode: "default", "auto", "bypass"
-    PermissionMode: "default",
-
-    // MCP servers configuration
-    MCPServers: map[string]interface{}{
-        "my-server": map[string]interface{}{
-            "command": "node",
-            "args":    []string{"server.js"},
+                        // Block dangerous commands
+                        if contains(command, "rm -rf") {
+                            return map[string]interface{}{
+                                "hookSpecificOutput": map[string]interface{}{
+                                    "hookEventName":      "PreToolUse",
+                                    "permissionDecision": "deny",
+                                    "permissionDecisionReason": "Dangerous command blocked",
+                                },
+                            }, nil
+                        }
+                        return nil, nil
+                    },
+                },
+            },
         },
     },
-
-    // Tool permission callback
-    CanUseTool: func(toolName string, input map[string]interface{}, ctx claude.ToolPermissionContext) (claude.PermissionResult, error) {
-        // Allow all Read operations
-        if toolName == "Read" {
-            return &claude.PermissionResultAllow{}, nil
-        }
-        // Ask user for other tools
-        return promptUser(toolName, input)
-    },
-
-    // Include partial messages in stream
-    IncludePartialMessages: false,
 }
 ```
 
-### Handling Tool Permissions
+### Hook Events
 
-Implement a permission callback to control tool usage:
+| Event | Description |
+|-------|-------------|
+| `PreToolUse` | Before a tool is executed |
+| `PostToolUse` | After a tool completes |
+| `UserPromptSubmit` | When user submits a prompt |
+| `Stop` | When the agent stops |
+| `SubagentStop` | When a subagent stops |
+| `PreCompact` | Before transcript compaction |
+
+## File Checkpointing and Rewind
+
+Track file changes and revert to previous states:
 
 ```go
 options := &claude.Options{
-    CanUseTool: func(toolName string, input map[string]interface{}, ctx claude.ToolPermissionContext) (claude.PermissionResult, error) {
-        // Allow Read operations
-        if toolName == "Read" {
-            return &claude.PermissionResultAllow{}, nil
-        }
+    EnableFileCheckpointing: true,
+    ExtraArgs: map[string]string{"replay-user-messages": ""},
+}
 
-        // Deny dangerous operations
-        if toolName == "Bash" && isDangerous(input) {
-            return &claude.PermissionResultDeny{
-                Message:   "This command is not allowed",
-                Interrupt: true,
-            }, nil
-        }
+// ... make changes ...
 
-        // Modify input before allowing
-        if toolName == "Write" {
-            return &claude.PermissionResultAllow{
-                UpdatedInput: sanitizeInput(input),
-            }, nil
-        }
+// Get checkpoint ID from UserMessage
+// Then later:
+client.RewindFiles(checkpointID)
+```
 
-        // Default: prompt user
-        return promptUser(toolName, input)
-    },
+## Client Options
+
+All available options:
+
+```go
+options := &claude.Options{
+    // Core
+    CLIPath:                "",      // Auto-detected if empty
+    Cwd:                    "/path",
+    Model:                  "model",
+    SystemPrompt:           "prompt",
+    MaxTurns:               ptr(10),
+    Env:                    []string{"VAR=value"},
+    ContinueConversation:   false,
+    Resume:                 "session-id",
+    ForkSession:            false,
+    AllowedTools:           []string{"Read", "Write"},
+    DisallowedTools:        []string{"Bash"},
+    PermissionMode:         "default",
+    MCPServers:             mcpConfig,
+    CanUseTool:             callback,
+    IncludePartialMessages: false,
+
+    // Extended Options (Python SDK parity)
+    MaxBudgetUSD:            ptr(1.0),
+    FallbackModel:          "haiku",
+    Betas:                  []string{"context-1m-2025-08-07"},
+    Settings:               "/path/to/settings.json",
+    AddDirs:                []string{"/extra/path"},
+    MaxBufferSize:          ptr(1000000),
+    StderrCallback:         func(line string) {},
+    Agents:                 agentDefs,
+    SettingSources:         []claude.SettingSource{claude.SettingSourceUser},
+    Sandbox:                sandboxSettings,
+    Plugins:                []claude.PluginConfig{{Type: "local", Path: "/path"}},
+    MaxThinkingTokens:      ptr(200000),
+    OutputFormat:           outputFormatConfig,
+    EnableFileCheckpointing: false,
+    HooksConfig:            hooksConfig,
+    ExtraArgs:              map[string]string{},
 }
 ```
 
-### Control Protocol
+## Control Protocol
 
 ```go
 // Interrupt current operation
@@ -188,53 +219,42 @@ client.SetModel("claude-opus-4-20250514")
 // Set permission mode
 client.SetPermissionMode("auto")
 
-// Get supported models
-models, err := client.SupportedModels()
+// Rewind files to checkpoint
+client.RewindFiles("user-message-id")
 
-// Get supported commands
-commands, err := client.SupportedCommands()
+// Get server info
+info := client.GetServerInfo()
+
+// Get supported models
+models, _ := client.SupportedModels()
 ```
+
+## Types
 
 ### Message Types
 
-The SDK provides typed message structures:
-
 | Type | Description |
 |------|-------------|
-| `AssistantMessage` | Response from Claude with text, thinking, and tool_use blocks |
-| `ResultMessage` | Final result with status, timing, cost, usage info |
-| `SystemMessage` | System notifications and status updates |
-| `StreamEvent` | Real-time streaming events |
+| `AssistantMessage` | Response from Claude |
+| `ResultMessage` | Final result with cost/timing |
+| `SystemMessage` | System notifications |
+| `StreamEvent` | Real-time events |
+| `UserMessage` | User message with UUID |
 
-Content blocks within messages:
-- `TextBlock` - Plain text content
-- `ThinkingBlock` - Extended thinking (with signature)
-- `ToolUseBlock` - Tool invocation request
-- `ToolResultBlock` - Tool execution result
+### Content Blocks
 
-## Architecture
+- `TextBlock` - Plain text
+- `ThinkingBlock` - Extended thinking
+- `ToolUseBlock` - Tool invocation
+- `ToolResultBlock` - Tool result
 
-```
-┌─────────────────────────────────────────────────────────┐
-│                      Client                             │
-├─────────────────────────────────────────────────────────┤
-│  ┌─────────────┐  ┌─────────────┐  ┌──────────────┐   │
-│  │  Transport  │──│   Query     │──│ Message Chan │   │
-│  └─────────────┘  └─────────────┘  └──────────────┘   │
-└─────────────────────────────────────────────────────────┘
-         │                    │
-         ▼                    ▼
-┌─────────────────┐  ┌─────────────────────────────────┐
-│ Claude CLI      │  │ Control Protocol                 │
-│ (subprocess)    │  │ - Initialize                     │
-│                 │  │ - Interrupt                      │
-│ stdin/stdout    │  │ - SetModel/SetPermissionMode     │
-└─────────────────┘  └─────────────────────────────────┘
-```
+### Additional Types
 
-- **Transport** - Manages subprocess communication (stdin/stdout)
-- **Query** - Handles control protocol requests/responses
-- **Client** - Coordinates message routing and provides the public API
+- `AgentDefinition` - Custom agent configuration
+- `PermissionUpdate` - Dynamic permission changes
+- `SandboxSettings` - Bash isolation settings
+- `PluginConfig` - SDK plugin configuration
+- All hook input types (`PreToolUseHookInput`, etc.)
 
 ## Development
 
@@ -242,12 +262,6 @@ Run tests:
 
 ```bash
 go test ./...
-```
-
-Run with verbose output:
-
-```bash
-go test -v ./...
 ```
 
 ## Reference Implementations
