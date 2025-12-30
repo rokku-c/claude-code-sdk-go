@@ -264,6 +264,24 @@ Run tests:
 go test ./...
 ```
 
+## Examples
+
+The `_examples/` directory contains complete, runnable examples:
+
+```bash
+# Simple one-shot query
+cd _examples/simple_query && go run .
+
+# Using hooks to block commands
+cd _examples/hooks && go run .
+
+# Using custom agents
+cd _examples/agents && go run .
+
+# File checkpointing and rewind
+cd _examples/rewind && go run .
+```
+
 ## Reference Implementations
 
 - [claude-code-acp](https://github.com/zed-industries/claude-code-acp) - TypeScript
