@@ -84,10 +84,10 @@ defer client.Disconnect()
 
 // Send a message
 client.SendMessage(map[string]interface{}{
-    "type": "user",
-    "content": []map[string]interface{}{
-        {"type": "text", "text": "List all Go files"},
-    },
+    "type":              "user",
+    "message":           map[string]interface{}{"role": "user", "content": "List all Go files"},
+    "parent_tool_use_id": nil,
+    "session_id":        "default",
 })
 
 // Receive responses

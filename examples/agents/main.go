@@ -31,7 +31,7 @@ func main() {
 	options := &claude.Options{
 		Agents:  agents,
 		MaxTurns: &maxTurns,
-		Cwd:     "/path/to/project",
+		Cwd:     ".",
 	}
 
 	client := claude.NewClient(options)
@@ -47,11 +47,10 @@ func main() {
 
 	// Send a message that could use an agent
 	if err := client.SendMessage(map[string]interface{}{
-		"type": "user",
-		"content": []map[string]interface{}{{
-			"type": "text",
-			"text": "Review the main.go file for bugs",
-		}},
+		"type":              "user",
+		"message":           map[string]interface{}{"role": "user", "content": "Review the main.go file for bugs"},
+		"parent_tool_use_id": nil,
+		"session_id":        "default",
 	}); err != nil {
 		log.Fatal(err)
 	}

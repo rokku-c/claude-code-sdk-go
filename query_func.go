@@ -31,13 +31,13 @@ func QuerySimple(ctx context.Context, prompt string, options *Options) ([]Messag
 	}
 	defer client.Disconnect()
 
-	// Send the prompt
+	// Send the prompt in the correct format for streaming JSON input
+	// The CLI expects: {"type": "user", "message": {"role": "user", "content": "..."}, ...}
 	if err := client.SendMessage(map[string]interface{}{
-		"type": "user",
-		"content": []map[string]interface{}{{
-			"type": "text",
-			"text": prompt,
-		}},
+		"type":              "user",
+		"message":           map[string]interface{}{"role": "user", "content": prompt},
+		"parent_tool_use_id": nil,
+		"session_id":        "default",
 	}); err != nil {
 		return nil, fmt.Errorf("failed to send message: %w", err)
 	}

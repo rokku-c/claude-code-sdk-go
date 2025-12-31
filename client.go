@@ -65,7 +65,7 @@ func (c *Client) Connect(ctx context.Context) error {
 	// This ensures message routing is ready and CLI is fully initialized before we send initialize
 	// Python SDK doesn't have this delay, but we need it because CLI may take time to start
 	select {
-	case <-time.After(200 * time.Millisecond):
+	case <-time.After(500 * time.Millisecond): // Increased from 200ms
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -85,6 +85,7 @@ func (c *Client) Connect(ctx context.Context) error {
 // processIncomingMessages routes messages from transport to appropriate handlers.
 func (c *Client) processIncomingMessages() {
 	defer c.wg.Done()
+	defer close(c.msgChan) // Close msgChan when done
 
 	msgChan := c.transport.ReadMessages()
 	errChan := c.transport.Errors()
@@ -180,6 +181,9 @@ func (c *Client) Disconnect() error {
 	if c.cancel != nil {
 		c.cancel()
 	}
+
+	// Close control message channel first to signal Query.readMessages to exit
+	close(c.controlMsgChan)
 
 	c.wg.Wait()
 

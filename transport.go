@@ -355,7 +355,7 @@ func (t *Transport) Close() error {
 		_ = t.stdin.Close()
 	}
 
-	// Wait for goroutines
+	// Wait for goroutines (they will close msgChan and errChan)
 	t.wg.Wait()
 
 	// Kill process if still running
@@ -364,9 +364,7 @@ func (t *Transport) Close() error {
 		_ = t.cmd.Wait()
 	}
 
-	close(t.msgChan)
-	close(t.errChan)
-
+	// Channels are closed by readMessages() and readStderr() via defer
 	return nil
 }
 
@@ -410,6 +408,7 @@ func (t *Transport) readMessages() {
 
 func (t *Transport) readStderr() {
 	defer t.wg.Done()
+	defer close(t.errChan)
 
 	scanner := bufio.NewScanner(t.stderr)
 	for scanner.Scan() {

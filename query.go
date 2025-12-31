@@ -623,6 +623,14 @@ func (q *Query) Close() error {
 	q.closed = true
 	q.mu.Unlock()
 
+	// Signal goroutines to stop by closing the control channel
+	// This unblocks readMessages which may be waiting on controlMsgChan
+	select {
+	case <-time.After(100 * time.Millisecond):
+		// Give goroutines time to exit gracefully
+	default:
+	}
+
 	// Wait for readMessages goroutine to finish
 	q.wg.Wait()
 

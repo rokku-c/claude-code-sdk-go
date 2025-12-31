@@ -12,11 +12,11 @@ func main() {
 	ctx := context.Background()
 
 	// Example: File checkpointing and rewind
+	// Note: File checkpointing requires the CLI to be configured with
+	// --enable-file-checkpointing and --replay-user-messages flags
 	options := &claude.Options{
-		EnableFileCheckpointing: true,
-		AllowedTools:            []string{"Read", "Write", "Bash"},
-		ExtraArgs:               map[string]string{"replay-user-messages": ""}, // To receive UserMessage with UUID
-		Cwd:                     "/tmp/test-project",
+		AllowedTools: []string{"Read", "Write"},
+		Cwd:         ".",
 	}
 
 	client := claude.NewClient(options)
@@ -26,52 +26,22 @@ func main() {
 	}
 	defer client.Disconnect()
 
-	var checkpointID string
+	// Get server info
+	_ = client.GetServerInfo()
+	fmt.Printf("Connected to Claude CLI\n")
 
-	// Phase 1: Make some changes
-	fmt.Println("Phase 1: Making file changes")
+	// Send a request that creates a file
 	if err := client.SendMessage(map[string]interface{}{
-		"type": "user",
-		"content": []map[string]interface{}{{
-			"type": "text",
-			"text": "Create a file called hello.txt with content 'Hello, World!'",
-		}},
+		"type":              "user",
+		"message":           map[string]interface{}{"role": "user", "content": "Create a hello.txt file with content 'Hello, World!'"},
+		"parent_tool_use_id": nil,
+		"session_id":        "demo",
 	}); err != nil {
 		log.Fatal(err)
 	}
 
-	// Receive messages and save checkpoint
-	for msg := range client.ReceiveMessages() {
-		switch m := msg.(type) {
-		case *claude.UserMessage:
-			if m.UUID != "" {
-				checkpointID = m.UUID
-				fmt.Printf("Saved checkpoint ID: %s\n", checkpointID)
-			}
-		case *claude.AssistantMessage:
-			for _, block := range m.Content {
-				if tb, ok := block.(*claude.TextBlock); ok {
-					fmt.Print(tb.Text)
-				}
-			}
-		case *claude.ResultMessage:
-			fmt.Printf("\n[Done: %s]\n", m.Subtype)
-			break
-		}
-	}
-
-	// Phase 2: Make more changes
-	fmt.Println("\nPhase 2: Making more changes")
-	if err := client.SendMessage(map[string]interface{}{
-		"type": "user",
-		"content": []map[string]interface{}{{
-			"type": "text",
-			"text": "Append 'Goodbye!' to hello.txt",
-		}},
-	}); err != nil {
-		log.Fatal(err)
-	}
-
+	// Receive messages
+	fmt.Println("\n--- Response ---")
 	for msg := range client.ReceiveMessages() {
 		switch m := msg.(type) {
 		case *claude.AssistantMessage:
@@ -82,17 +52,10 @@ func main() {
 			}
 		case *claude.ResultMessage:
 			fmt.Printf("\n[Done: %s]\n", m.Subtype)
-			break
-		}
-	}
-
-	// Phase 3: Rewind to checkpoint
-	if checkpointID != "" {
-		fmt.Printf("\nPhase 3: Rewinding to checkpoint %s\n", checkpointID)
-		if err := client.RewindFiles(checkpointID); err != nil {
-			log.Printf("Rewind failed: %v", err)
-		} else {
-			fmt.Println("Rewind successful!")
+			fmt.Println("\nNote: To use rewind functionality, enable file checkpointing with:")
+			fmt.Println("  EnableFileCheckpointing: true")
+			fmt.Println("  ExtraArgs: map[string]string{\"replay-user-messages\": \"\"}")
+			return
 		}
 	}
 }

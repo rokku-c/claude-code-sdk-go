@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"time"
 
 	"github.com/claude-code-sdk-go"
 )
@@ -49,6 +48,16 @@ func main() {
 		},
 	}
 
+	// Test 1: Safe command
+	fmt.Println("Test 1: Running safe command")
+	runTest(ctx, options, "Run: echo 'Hello, World!'")
+
+	// Test 2: Blocked command
+	fmt.Println("\nTest 2: Attempting blocked command")
+	runTest(ctx, options, "Run: rm -rf /tmp/test")
+}
+
+func runTest(ctx context.Context, options *claude.Options, prompt string) {
 	client := claude.NewClient(options)
 
 	if err := client.Connect(ctx); err != nil {
@@ -56,14 +65,11 @@ func main() {
 	}
 	defer client.Disconnect()
 
-	// Test 1: Safe command
-	fmt.Println("Test 1: Running safe command")
 	if err := client.SendMessage(map[string]interface{}{
-		"type": "user",
-		"content": []map[string]interface{}{{
-			"type": "text",
-			"text": "Run: echo 'Hello, World!'",
-		}},
+		"type":              "user",
+		"message":           map[string]interface{}{"role": "user", "content": prompt},
+		"parent_tool_use_id": nil,
+		"session_id":        "default",
 	}); err != nil {
 		log.Fatal(err)
 	}
@@ -79,36 +85,7 @@ func main() {
 			}
 		case *claude.ResultMessage:
 			fmt.Printf("\n[Done: %s]\n", m.Subtype)
-			break
-		}
-	}
-
-	time.Sleep(500 * time.Millisecond)
-
-	// Test 2: Blocked command
-	fmt.Println("\nTest 2: Attempting blocked command")
-	if err := client.SendMessage(map[string]interface{}{
-		"type": "user",
-		"content": []map[string]interface{}{{
-			"type": "text",
-			"text": "Run: rm -rf /tmp/test",
-		}},
-	}); err != nil {
-		log.Fatal(err)
-	}
-
-	// Receive messages
-	for msg := range client.ReceiveMessages() {
-		switch m := msg.(type) {
-		case *claude.AssistantMessage:
-			for _, block := range m.Content {
-				if tb, ok := block.(*claude.TextBlock); ok {
-					fmt.Print(tb.Text)
-				}
-			}
-		case *claude.ResultMessage:
-			fmt.Printf("\n[Done: %s]\n", m.Subtype)
-			break
+			return
 		}
 	}
 }
